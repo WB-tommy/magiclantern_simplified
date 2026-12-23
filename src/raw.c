@@ -710,6 +710,24 @@ static void* raw_get_default_lv_buffer()
     return CACHEABLE(raw_lv_buffer);
 #endif
 }
+
+#ifdef CONFIG_EOSM
+/* EOS M 2.0.2: Canon's Gmt object keeps the sensor drive mode of the movie block
+ * at gmt+0xFC: 1 = 1/5 line skipping (Canon's standby default), 0 = 1/3.
+ * Stock firmware always has 1 here in movie standby; the eosm3x3 test module can set 0.
+ * EXPERIMENTAL - addresses from static analysis of the 2.0.2 ROM. */
+static int eosm_standby_is_1_5()
+{
+    uint32_t gmt = MEM(0x3E14C);
+    if (!gmt || gmt != MEM(0x406A8))
+    {
+        /* unexpected: assume Canon's default */
+        return 1;
+    }
+    return MEM(gmt + 0xFC) != 0;
+}
+#endif
+
 /* returns 1 on success */
 static int raw_lv_get_resolution(int* width, int* height)
 {
@@ -766,7 +784,7 @@ static int raw_lv_get_resolution(int* width, int* height)
 #ifdef CONFIG_EOSM
     /* EOS M exception */
     /* http://www.magiclantern.fm/forum/index.php?topic=16608.msg176023#msg176023 */
-    if (lv_dispsize == 1 && !video_mode_crop && !RECORDING_H264)
+    if (lv_dispsize == 1 && !video_mode_crop && !RECORDING_H264 && eosm_standby_is_1_5())
     {
         *height = 727;
     }
@@ -1227,7 +1245,7 @@ int raw_update_params_work()
 #ifdef CONFIG_5D3
         raw_capture_info.skipping_y = 0; raw_capture_info.binning_y  = mv720 ? 5 : 3;
 #elif defined(CONFIG_EOSM)
-        raw_capture_info.binning_y  = 1; raw_capture_info.skipping_y = (mv720 || !RECORDING_H264) ? 4 : 2;
+        raw_capture_info.binning_y  = 1; raw_capture_info.skipping_y = (mv720 || (!RECORDING_H264 && eosm_standby_is_1_5())) ? 4 : 2;
 #else
         raw_capture_info.binning_y  = 1; raw_capture_info.skipping_y = mv720 ? 4 : 2;
 #endif
