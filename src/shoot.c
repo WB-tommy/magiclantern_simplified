@@ -869,6 +869,16 @@ int focus_box_get_raw_crop_offset(int* delta_x, int* delta_y)
         }
         #endif
 
+        #ifdef CONFIG_EOSM
+        /* 1:1 preset from crop_rec: the preview covers the entire raw frame */
+        if (shamem_read(0xc0f383d4) == 0x19000D && shamem_read(0xc0f383dc) == 0x51C0227)
+        {
+            *delta_x = 0;
+            *delta_y = 0;
+            return 1;
+        }
+        #endif
+
         /* find out where we are inside the raw frame */
         #ifdef CONFIG_DIGIC_V
         uint32_t pos1 = shamem_read(0xc0f09050);

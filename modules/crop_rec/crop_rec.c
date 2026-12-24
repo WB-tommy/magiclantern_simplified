@@ -42,6 +42,7 @@ enum crop_preset {
     CROP_PRESET_3x1,
     CROP_PRESET_40_FPS,
     CROP_PRESET_CENTER_Z,
+    CROP_PRESET_1X1_1280P,      /* EOS M, x5 zoom */
     NUM_CROP_PRESETS
 };
 
@@ -124,6 +125,27 @@ static const char crop_choices_help_basic[] =
 static const char crop_choices_help2_basic[] =
     "3x3 binning in 720p (square pixels in RAW, vertical crop)";
 
+/* menu choices for EOS M */
+static enum crop_preset crop_presets_eosm[] = {
+    CROP_PRESET_OFF,
+    CROP_PRESET_3x3_1X,
+    CROP_PRESET_1X1_1280P,
+};
+
+static const char * crop_choices_eosm[] = {
+    "OFF",
+    "3x3 720p",
+    "1:1 1920x1280",
+};
+
+static const char crop_choices_help_eosm[] =
+    "3x3 720p works at x1. The 1:1 preset enters x5 zoom by itself.";
+
+static const char crop_choices_help2_eosm[] =
+    "\n"
+    "3x3 binning in 720p (square pixels in RAW, vertical crop)\n"
+    "1:1 crop. For 1920x1080, set RAW video aspect ratio to 16:9. Focus first, with OFF.\n";
+
 
 /* camera-specific parameters */
 static uint32_t CMOS_WRITE      = 0;
@@ -132,6 +154,20 @@ static uint32_t ADTG_WRITE      = 0;
 static uint32_t MEM_ADTG_WRITE  = 0;
 static uint32_t ENGIO_WRITE     = 0;
 static uint32_t MEM_ENGIO_WRITE = 0;
+static uint32_t ENG_DRV_OUT     = 0;
+static uint32_t MEM_ENG_DRV_OUT = 0;
+static uint32_t ENG_DRV_OUTS    = 0;
+static uint32_t MEM_ENG_DRV_OUTS = 0;
+
+/* argument of PATH_SelectPathDriveMode; up to date before the sensor is configured */
+/* (lv_dispsize changes too late) */
+static const struct PathDriveMode
+{
+    uint32_t unk_00[4];
+    uint16_t zoom_lo;
+    uint16_t zoom;          /* 1, 5 or 10 */
+} * PathDriveMode = 0;
+
 
 /* video modes */
 /* note: zoom mode is identified by checking registers directly */
@@ -167,6 +203,9 @@ static int is_supported_mode()
         /* (we need to apply CMOS settings before PROP_LV_DISPSIZE fires) */
         case CROP_PRESET_CENTER_Z:
             return 1;
+
+        case CROP_PRESET_1X1_1280P:
+            return is_movie_mode() && PathDriveMode->zoom == 5;
 
         default:
             return is_1080p() || is_720p();
@@ -324,6 +363,12 @@ static int cmos_vidmode_ok = 0;
  */
 static int FAST check_cmos_vidmode(uint16_t* data_buf)
 {
+    if (crop_preset == CROP_PRESET_1X1_1280P)
+    {
+        /* is_supported_mode is enough */
+        return 1;
+    }
+
     int ok = 1;
     int found = 1;
     while (*data_buf != 0xFFFF)
@@ -545,6 +590,10 @@ static void FAST cmos_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
                 /* start/stop scanning line, very large increments */
                 cmos_new[7] = (is_6D) ? PACK12(37,10) : PACK12(6,29);
                 break;            
+            case CROP_PRESET_1X1_1280P:
+                cmos_new[5] = 0x380;    /* vertical offset */
+                cmos_new[7] = 0xACA;    /* horizontal offset */
+                break;
             default:
                 break;
         }
@@ -634,6 +683,10 @@ const int default_timerA[] = { 0x1B8, 0x1E0, 0x1B8, 0x1E0, 0x1B8, 0x206 };
 const int default_timerB[] = { 0x8E3, 0x7D0, 0x71C, 0x3E8, 0x38E, 0x614 };
 const int default_fps_1k[] = { 23976, 25000, 29970, 50000, 59940, 29776 };
 
+/* EOS M in x5 zoom, any frame rate in Canon menu: 32 MHz / 716 / 1491 */
+#define EOSM_X5_TIMER_B 1491
+#define EOSM_X5_FPS_1K  29975
+
 /* adapted from fps_override_shutter_blanking in fps-engio.c */
 static int adjust_shutter_blanking(int old)
 {
@@ -643,7 +696,7 @@ static int adjust_shutter_blanking(int old)
     int video_mode = get_video_mode_index();
 
     /* what value Canon firmware assumes for timer B? */
-    int fps_timer_b_orig = default_timerB[video_mode];
+    int fps_timer_b_orig = crop_preset == CROP_PRESET_1X1_1280P ? EOSM_X5_TIMER_B : default_timerB[video_mode];
 
     int current_exposure = fps_timer_b_orig - current_blanking;
     
@@ -653,7 +706,7 @@ static int adjust_shutter_blanking(int old)
         return old;
     }
 
-    int default_fps = default_fps_1k[video_mode];
+    int default_fps = crop_preset == CROP_PRESET_1X1_1280P ? EOSM_X5_FPS_1K : default_fps_1k[video_mode];
     int current_fps = fps_get_current_x1000();
 
     dbg_printf("FPS %d->%d\n", default_fps, current_fps);
@@ -747,7 +800,7 @@ static void FAST adtg_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
     /* (the values are different when using FPS override with ADTG shutter override) */
     /* (fixme: might be better to handle this in ML core?) */
     int shutter_blanking = 0;
-    int adtg_blanking_reg = (lv_dispsize == 1) ? 0x8060 : 0x805E;
+    int adtg_blanking_reg = crop_preset == CROP_PRESET_1X1_1280P ? 0x805F : (lv_dispsize == 1) ? 0x8060 : 0x805E;
     for (uint32_t * buf = data_buf; *buf != 0xFFFFFFFF; buf++)
     {
         int reg = (*buf) >> 16;
@@ -763,7 +816,8 @@ static void FAST adtg_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
     {
         /* FIXME: remove this kind of hardcoded conditions */
         if ((crop_preset == CROP_PRESET_CENTER_Z && lv_dispsize != 1) ||
-            (crop_preset != CROP_PRESET_CENTER_Z && lv_dispsize == 1))
+            (crop_preset != CROP_PRESET_CENTER_Z && lv_dispsize == 1) ||
+            crop_preset == CROP_PRESET_1X1_1280P)
         {
             shutter_blanking = adjust_shutter_blanking(shutter_blanking);
         }
@@ -777,6 +831,10 @@ static void FAST adtg_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
         /* ADTG[0x805E]: shutter blanking for zoom mode  */
         adtg_new[0] = (struct adtg_new) {6, 0x8060, shutter_blanking};
         adtg_new[1] = (struct adtg_new) {6, 0x805E, shutter_blanking};
+    }
+    else if (crop_preset == CROP_PRESET_1X1_1280P)
+    {
+        adtg_new[0] = (struct adtg_new) {6, 0x805F, shutter_blanking};
     }
 
     /* hopefully generic; to be tested later */
@@ -840,10 +898,13 @@ static void FAST adtg_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
             case CROP_PRESET_4K_HFPS:
             case CROP_PRESET_FULLRES_LV:
             case CROP_PRESET_40_FPS:
+            case CROP_PRESET_1X1_1280P:
             {
                 /* assuming FPS timer B was overridden before this */
                 int fps_timer_b = (shamem_read(0xC0F06014) & 0xFFFF) + 1;
                 int readout_end = shamem_read(0xC0F06804) >> 16;    /* fixme: D5 only */
+
+                int power_off = fps_timer_b - (crop_preset == CROP_PRESET_1X1_1280P ? 5 : 1);
 
                 /* PowerSaveTiming registers */
                 /* after readout is finished, we can turn off the sensor until the next frame */
@@ -853,9 +914,9 @@ static void FAST adtg_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
                 adtg_new[5]  = (struct adtg_new) {6, 0x8178, nrzi_encode(readout_end + 1) }; /* PowerSaveTiming ON (5D3/6D/700D) */
                 adtg_new[6]  = (struct adtg_new) {6, 0x8196, nrzi_encode(readout_end + 1) }; /* PowerSaveTiming ON (5D3) */
 
-                adtg_new[7]  = (struct adtg_new) {6, 0x8173, nrzi_encode(fps_timer_b - 1) }; /* PowerSaveTiming OFF (6D/700D) */
-                adtg_new[8]  = (struct adtg_new) {6, 0x8179, nrzi_encode(fps_timer_b - 1) }; /* PowerSaveTiming OFF (5D3/6D/700D) */
-                adtg_new[9]  = (struct adtg_new) {6, 0x8197, nrzi_encode(fps_timer_b - 1) }; /* PowerSaveTiming OFF (5D3) */
+                adtg_new[7]  = (struct adtg_new) {6, 0x8173, nrzi_encode(power_off) }; /* PowerSaveTiming OFF (6D/700D) */
+                adtg_new[8]  = (struct adtg_new) {6, 0x8179, nrzi_encode(power_off) }; /* PowerSaveTiming OFF (5D3/6D/700D) */
+                adtg_new[9]  = (struct adtg_new) {6, 0x8197, nrzi_encode(power_off) }; /* PowerSaveTiming OFF (5D3) */
 
                 adtg_new[10] = (struct adtg_new) {6, 0x82B6, nrzi_encode(readout_end - 1) }; /* PowerSaveTiming ON? (700D); 2 units below the "ON" timing from above */
 
@@ -882,7 +943,7 @@ static void FAST adtg_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
                 dbg_printf("ADTG%x[%x] = %x\n", dst, reg, new_value);
                 *(uint16_t*)copy_ptr = new_value;
 
-                if (reg == 0x805E || reg == 0x8060)
+                if (reg == 0x805E || reg == 0x8060 || reg == 0x805F)
                 {
                     /* also override in original data structure */
                     /* to be picked up on the screen indicators */
@@ -1347,6 +1408,141 @@ static inline uint32_t reg_override_zoom_fps(uint32_t reg, uint32_t old_val)
     return reg_override_fps_nocheck(reg, timerA, timerB, old_val);
 }
 
+/* EOS M 1:1 preset: x5 zoom reads 2520x1080 at 30 fps; read fewer columns, more lines, at 24/25/30 fps.
+ * All values are from the 1280p preset in Danne's crop_rec (magiclantern_hg_02).
+ * Without the preview overrides, LiveView would only show the middle of the recorded image.
+ *
+ * shortcut: 1280 lines at most; more (e.g. 1440 for 4:3) will not fit in Canon's x5 raw buffer,
+ * and need the EDMAC#24 and EDMAC#9 changes from magiclantern_hg_02. */
+/* sensor readout and frame rate; returns 1 if the register is overridden */
+static int FAST override_1x1_timing(uint32_t reg, uint32_t * val)
+{
+    const uint32_t raw_h  = 0x202;
+    const uint32_t raw_v  = 1280 + 29;
+    const uint32_t timerA = 0x235;
+    const uint32_t timerB =
+        (video_mode_fps == 25) ? 0x8D4 :
+        (video_mode_fps == 30) ? 0x75D :
+                                 0x935 ;
+
+    switch (reg)
+    {
+        case 0xC0F06804: *val = (raw_v << 16) + raw_h;      return 1;
+        case 0xC0F06824:
+        case 0xC0F06828:
+        case 0xC0F0682C:
+        case 0xC0F06830: *val = raw_h + 0x32;               return 1;
+        case 0xC0F0713C: *val = raw_v + 0x1;                return 1;
+        case 0xC0F07150: *val = raw_v - 0x3A;               return 1;
+        case 0xC0F06014: *val = timerB;                     return 1;
+        case 0xC0F06010: *val = timerA;                     return 1;
+        case 0xC0F06008:
+        case 0xC0F0600C: *val = timerA + (timerA << 16);    return 1;
+    }
+    return 0;
+}
+
+/* LiveView preview of the entire recorded area; returns 1 if the register is overridden */
+static int FAST override_1x1_preview(uint32_t reg, uint32_t * val)
+{
+    const uint32_t w  = 1916;
+    const uint32_t w4 = w / 4;
+    const uint32_t h  = 1280;
+
+    switch (reg)
+    {
+        case 0xC0F09050: *val = 0x3002D0;                               return 1;
+        case 0xC0F09054: *val = 0x2E006D8;                              return 1;
+        case 0xC0F11B8C: *val = 0x450080;                               return 1;
+        case 0xC0F11B9C:
+        case 0xC0F1A00C: *val = (h << 16) + w - 1;                      return 1;
+        case 0xC0F11BC8: *val = 0;                                      return 1;
+        case 0xC0F11BCC: *val = 0x250044;                               return 1;
+        case 0xC0F38024: *val = ((h + 28) << 16) + 0x202 - 0x11;        return 1;
+        case 0xC0F42014:
+        case 0xC0F4204C:
+        case 0xC0F38070: *val = ((h + 0x9) << 16) + w4 + 5;             return 1;
+        case 0xC0F389EC:
+        case 0xC0F38078: *val = ((w4 + 6) << 16) + 1;                   return 1;
+        case 0xC0F3807C: *val = (w4 + 5) << 16;                         return 1;
+        case 0xC0F38080: *val = ((h + 0x7) << 16) + 2;                  return 1;
+        case 0xC0F38084:
+        case 0xC0F380A0:
+        case 0xC0F380A4: *val = (w4 + 7) << 16;                         return 1;
+        case 0xC0F38094: *val = (h + 0xA) << 16;                        return 1;
+        case 0xC0F383D4: *val = 0x19000D;                               return 1;
+        case 0xC0F383DC: *val = ((h + 0x1C) << 16) + w4 + 0x48;         return 1;
+        case 0xC0F38934:
+        case 0xC0F389A4:
+        case 0xC0F389D4:
+        case 0xC0F3A04C: *val = ((h + 0x6) << 16) + w4 + 5;             return 1;
+        case 0xC0F38960: *val = (h + 0x6) << 16;                        return 1;
+        case 0xC0F389B4: *val = ((h + 0x7) << 16) + w4 + 6;             return 1;
+        case 0xC0F389E4: *val = ((h + 0x7) << 16) + w4 + 7;             return 1;
+        case 0xC0F3A0A0: *val = ((h + 0xA) << 16) + w + 0xB;            return 1;
+        case 0xC0F3A0B0: *val = ((h + 0xA) << 16) + w + 0x8;            return 1;
+        case 0xC0F3B038:
+        case 0xC0F3B088: *val = 0;                                      return 1;
+        case 0xC0F3B054: *val = ((h + 0x6) << 16) + w + 0x7;            return 1;
+        case 0xC0F3B070: *val = ((h + 0x6) << 16) + w + 0x57;           return 1;
+        case 0xC0F3B074: *val = (h << 16) + w + 0x57;                   return 1;
+        case 0xC0F3B0DC: *val = (h << 16) + w + 0x4F;                   return 1;
+        case 0xC0F42194: *val = w4 + 5;                                 return 1;
+    }
+    return 0;
+}
+
+static void FAST EngDrvOut_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
+{
+    if (crop_preset == CROP_PRESET_1X1_1280P && is_supported_mode())
+    {
+        override_1x1_preview(regs[0], &regs[1]);
+    }
+}
+
+/* regs[0]: first register, regs[1]: array with values for consecutive registers */
+static void FAST EngDrvOuts_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
+{
+    if (crop_preset != CROP_PRESET_1X1_1280P || !is_supported_mode())
+    {
+        return;
+    }
+
+    uint32_t * values = (uint32_t *) regs[1];
+
+    if (regs[0] == 0xC0F3A048)
+    {
+        override_1x1_preview(0xC0F3A04C, &values[1]);
+    }
+    else if (regs[0] == 0xC0F3A098)
+    {
+        override_1x1_preview(0xC0F3A0A0, &values[2]);
+        override_1x1_preview(0xC0F3A0B0, &values[6]);
+    }
+}
+
+/* some preview registers may miss our hooks, especially with HDMI; fix them while idle */
+static void check_1x1_preview()
+{
+    static const uint32_t preview_regs[] = {
+        0xC0F38070, 0xC0F38078, 0xC0F3807C, 0xC0F38080, 0xC0F38084, 0xC0F38094, 0xC0F380A0,
+        0xC0F380A4, 0xC0F38024, 0xC0F383D4, 0xC0F383DC, 0xC0F38934, 0xC0F38960, 0xC0F389A4,
+        0xC0F389B4, 0xC0F389D4, 0xC0F389E4, 0xC0F389EC, 0xC0F42014, 0xC0F4204C, 0xC0F42194,
+        0xC0F3A04C, 0xC0F3A0A0, 0xC0F3A0B0, 0xC0F3B054, 0xC0F3B070, 0xC0F3B074, 0xC0F3B0DC,
+        0xC0F1A00C, 0xC0F11B9C, 0xC0F11B8C, 0xC0F11BCC, 0xC0F11BC8,
+    };
+
+    for (int i = 0; i < COUNT(preview_regs); i++)
+    {
+        uint32_t val = 0;
+        override_1x1_preview(preview_regs[i], &val);
+        if (shamem_read(preview_regs[i]) != val)
+        {
+            EngDrvOutLV(preview_regs[i], val);
+        }
+    }
+}
+
 static int engio_vidmode_ok = 0;
 
 static void * get_engio_reg_override_func()
@@ -1368,6 +1564,21 @@ static void * get_engio_reg_override_func()
 
 static void FAST engio_write_hook(uint32_t* regs, uint32_t* stack, uint32_t pc)
 {
+    if (crop_preset == CROP_PRESET_1X1_1280P)
+    {
+        if (is_supported_mode())
+        {
+            for (uint32_t * buf = (uint32_t *) regs[0]; *buf != 0xFFFFFFFF; buf += 2)
+            {
+                if (!override_1x1_timing(buf[0], &buf[1]) && (buf[0] >> 16) == 0xC0F1)
+                {
+                    override_1x1_preview(buf[0], &buf[1]);
+                }
+            }
+        }
+        return;
+    }
+
     uint32_t (*reg_override_func)(uint32_t, uint32_t) = 
         get_engio_reg_override_func();
 
@@ -1428,6 +1639,11 @@ static void update_patch()
             {
                 patch_hook_function(ENGIO_WRITE, MEM_ENGIO_WRITE, engio_write_hook, "crop_rec: video timers hook");
             }
+            if (ENG_DRV_OUT)
+            {
+                patch_hook_function(ENG_DRV_OUT, MEM_ENG_DRV_OUT, EngDrvOut_hook, "crop_rec: preview hook 1");
+                patch_hook_function(ENG_DRV_OUTS, MEM_ENG_DRV_OUTS, EngDrvOuts_hook, "crop_rec: preview hook 2");
+            }
             patch_active = 1;
         }
     }
@@ -1441,6 +1657,11 @@ static void update_patch()
             if (ENGIO_WRITE)
             {
                 unpatch_memory(ENGIO_WRITE);
+            }
+            if (ENG_DRV_OUT)
+            {
+                unpatch_memory(ENG_DRV_OUT);
+                unpatch_memory(ENG_DRV_OUTS);
             }
             patch_active = 0;
             crop_preset = 0;
@@ -1470,6 +1691,13 @@ static MENU_UPDATE_FUNC(crop_update)
             if (lv_dispsize == 1)
             {
                 MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "To use this mode, exit ML menu & press the zoom button (set to x5/x10).");
+            }
+        }
+        else if (CROP_PRESET_MENU == CROP_PRESET_1X1_1280P)
+        {
+            if (lv_dispsize != 5)
+            {
+                MENU_SET_WARNING(MENU_WARN_ADVICE, "Exit ML menu and wait 2 seconds: x5 zoom will start by itself.");
             }
         }
         else /* non-zoom modes */
@@ -1709,6 +1937,9 @@ static unsigned int crop_rec_polling_cbr(unsigned int unused)
     /* also check at startup */
     static int lv_dirty = 1;
 
+    /* last time when we were not idle at x1 */
+    static int x1_busy_ms = 0;
+
     int menu_shown = gui_menu_shown();
     if (lv && menu_shown)
     {
@@ -1721,7 +1952,16 @@ static unsigned int crop_rec_polling_cbr(unsigned int unused)
         /* don't change while browsing the menu, but shortly after closing it */
         /* don't change while recording raw, but after recording stops
          * (H.264 should tolerate this pretty well, except maybe 50D) */
+        x1_busy_ms = get_ms_clock();
         return CBR_RET_CONTINUE;
+    }
+
+    if (lv_dispsize == 1 &&
+        (crop_preset == CROP_PRESET_OFF || crop_preset == CROP_PRESET_1X1_1280P) &&
+        (CROP_PRESET_MENU == CROP_PRESET_OFF || CROP_PRESET_MENU == CROP_PRESET_1X1_1280P))
+    {
+        /* these do not change x1, so get ready for x5 without refreshing LiveView */
+        update_patch();
     }
 
     if (lv_dirty)
@@ -1737,6 +1977,11 @@ static unsigned int crop_rec_polling_cbr(unsigned int unused)
                 info_led_on();
                 gui_uilock(UILOCK_EVERYTHING);
                 int old_zoom = lv_dispsize;
+                if (crop_preset == CROP_PRESET_1X1_1280P && CROP_PRESET_MENU != CROP_PRESET_1X1_1280P)
+                {
+                    /* we have entered x5 zoom for this preset, so leave it too */
+                    old_zoom = 1;
+                }
                 set_zoom(lv_dispsize == 1 ? 5 : 1);
                 set_zoom(old_zoom);
                 gui_uilock(UILOCK_NONE);
@@ -1750,6 +1995,29 @@ static unsigned int crop_rec_polling_cbr(unsigned int unused)
         (lv_dispsize == 5 || lv_dispsize == 10))
     {
         center_canon_preview();
+    }
+
+    if (lv_dispsize != 1 || RECORDING || get_halfshutter_pressed())
+    {
+        x1_busy_ms = get_ms_clock();
+    }
+    else if (crop_preset == CROP_PRESET_1X1_1280P && patch_active && is_movie_mode() &&
+             get_ms_clock() - x1_busy_ms > 2000)
+    {
+        /* enter x5 without the zoom button; the delay lets autofocus and
+         * the eosm3x3 module finish their own mode changes first */
+        set_zoom(5);
+        x1_busy_ms = get_ms_clock();
+
+        if (lv_dispsize == 1)
+        {
+            NotifyBox(2000, "Could not enter x5 zoom.\nSet AF method to FlexiZone Single.");
+        }
+    }
+
+    if (crop_preset == CROP_PRESET_1X1_1280P && patch_active && lv_dispsize == 5 && is_supported_mode() && !RECORDING)
+    {
+        check_1x1_preview();
     }
 
     return CBR_RET_CONTINUE;
@@ -1769,6 +2037,9 @@ static LVINFO_UPDATE_FUNC(crop_info)
             {
                 case CROP_PRESET_CENTER_Z:
                     snprintf(buffer, sizeof(buffer), "3.5K");
+                    break;
+                case CROP_PRESET_1X1_1280P:
+                    if (lv_dispsize == 5) snprintf(buffer, sizeof(buffer), "1280p");
                     break;
                 default:
                     break;
@@ -1965,13 +2236,27 @@ static unsigned int crop_rec_init()
         ADTG_WRITE = 0x2986C;
         MEM_ADTG_WRITE = 0xE92D43F8;
 
+        ENGIO_WRITE = 0xFF2C19AC;
+        MEM_ENGIO_WRITE = 0xE51FC15C;
+
+        ENG_DRV_OUT = 0xFF2C1694;
+        MEM_ENG_DRV_OUT = 0xE5801000;
+
+        ENG_DRV_OUTS = 0xFF2C17B8;
+        MEM_ENG_DRV_OUTS = 0xE92D47FC;
+
+        PathDriveMode = (void *) 0x892E8;
+
         is_EOSM = 1;
         is_basic = 1;
-        crop_presets                = crop_presets_basic;
-        crop_rec_menu[0].choices    = crop_choices_basic;
-        crop_rec_menu[0].max        = COUNT(crop_choices_basic) - 1;
-        crop_rec_menu[0].help       = crop_choices_help_basic;
-        crop_rec_menu[0].help2      = crop_choices_help2_basic;
+        crop_presets                = crop_presets_eosm;
+        crop_rec_menu[0].choices    = crop_choices_eosm;
+        crop_rec_menu[0].max        = COUNT(crop_choices_eosm) - 1;
+        crop_rec_menu[0].help       = crop_choices_help_eosm;
+        crop_rec_menu[0].help2      = crop_choices_help2_eosm;
+
+        /* saved by a version with more presets? */
+        crop_preset_index = COERCE(crop_preset_index, 0, COUNT(crop_presets_eosm) - 1);
     }
     else if (is_camera("700D", "1.1.5") || is_camera("650D", "1.0.4"))
     {
