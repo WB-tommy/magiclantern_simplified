@@ -54,7 +54,9 @@ ML_MODULES = \
     dev_tools/edmac \
     sd_clock \
     raw_video/raw_vidx \
-    yolo
+    yolo \
+    eosm3x3 \
+    eosm_dbg
 
 .PHONY: clean $(BUILD_DIR)
 
