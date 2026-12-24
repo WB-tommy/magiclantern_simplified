@@ -71,6 +71,9 @@
 /* from stubs.S (RAM 0x2232C) */
 extern int TryPostEvent(int taskclass, int obj, int event, int arg1, int arg2);
 
+/* EDMAC write channel Magic Lantern uses to capture LiveView raw (core, edmac-memcpy.c) */
+extern uint32_t raw_write_chan;
+
 static FILE * log_file = 0;
 
 /* incremented once per LiveView frame (CBR_VSYNC) */
@@ -98,6 +101,19 @@ static void log_open()
     snprintf(path, sizeof(path), "%s%s", get_config_dir(), LOG_FILE);
     log_file = FIO_CreateFileOrAppend(path);
     console_show();
+
+    /* camera clock, so log entries can be matched to MLV files by time */
+    struct tm now;
+    LoadCalendarFromRTC(&now);
+    LOG("[%04d-%02d-%02d %02d:%02d:%02d]\n",
+        now.tm_year + 1900, now.tm_mon + 1, now.tm_mday, now.tm_hour, now.tm_min, now.tm_sec);
+}
+
+static void log_time(const char * what)
+{
+    struct tm now;
+    LoadCalendarFromRTC(&now);
+    LOG("[%02d:%02d:%02d] %s\n", now.tm_hour, now.tm_min, now.tm_sec, what);
 }
 
 static void log_close()
@@ -153,6 +169,7 @@ static void dump_state(const char * title)
         MEM(FRD_DOWN_S), MEM(FRD_DOWN_FRAME), MEM(FRD_DOWN_R));
     LOG("57C=%x deferred=%x BE4=%x\n",
         MEM(g + GMT_READY_57C), MEM(g + GMT_DEFERRED_BITS), MEM(g + GMT_BUSY_BE4));
+    LOG("raw_write_chan=%x hdmi(gmt+194)=%x\n", raw_write_chan, MEM(g + 0x194));
     LOG("C0F06800=%x C0F06804=%x timerA=%x timerB=%x\n",
         shamem_read(0xC0F06800), shamem_read(0xC0F06804),
         shamem_read(0xC0F06008), shamem_read(0xC0F06014));
@@ -673,6 +690,54 @@ static struct menu_entry eosm3x3_movie_menu[] =
     },
 };
 
+/* ---- long capture of Canon errors only, e.g. across a whole raw recording ----
+ * Stores only messages of level 5 and above (Canon's "ERROR" lines), so the ring
+ * lasts for a long time. Start it, record, stop recording, then stop and save. */
+static int dm_long_active = 0;
+
+static void canon_log_long_start_task()
+{
+    log_open();
+    if (dm_long_active)
+    {
+        LOG("Canon error log is already running\n");
+    }
+    else if (dm_canon_on())
+    {
+        dm_set_store_level(255, 5);
+        DryosDebugMsg(0, 30, "===== eosm3x3: error log start =====");
+        dm_long_active = 1;
+        log_time("Canon error log ON");
+        NotifyBox(2000, "Canon error log: ON");
+        LOG("Canon error log started (raw_write_chan=%x). Record now, then run 'stop and save'.\n", raw_write_chan);
+    }
+    log_close();
+}
+
+static void canon_log_long_stop_task()
+{
+    log_open();
+    if (!dm_long_active)
+    {
+        LOG("Canon error log is not running\n");
+    }
+    else
+    {
+        DryosDebugMsg(0, 30, "===== eosm3x3: error log end =====");
+        dm_canon_off();
+        dm_long_active = 0;
+        log_time("Canon error log OFF");
+        NotifyBox(2000, "Canon error log: OFF, saving");
+        dm_set_store_level(255, 3);     /* Canon's boot default */
+        dm_save_raw("error log");
+        call("dumpf");
+        msleep(1500);
+        LOG("Canon error log saved\n");
+    }
+    dump_state("state (after error log)");
+    log_close();
+}
+
 static void show_state_task()
 {
     log_open();
@@ -742,6 +807,19 @@ static struct menu_entry eosm3x3_menu[] =
                 .priv   = reg_dump_task,
                 .help   = "Write sensor timing registers (C0F06000-C0F07FFF) to EOSM3REG.LOG.",
                 .help2  = "Run in stock standby, in forced 1/3, and while recording H.264.",
+            },
+            {
+                .name   = "Canon errors: start logging",
+                .select = run_in_separate_task,
+                .priv   = canon_log_long_start_task,
+                .help   = "Let Canon store its ERROR messages from now on. Then record a raw clip.",
+                .help2  = "Use after a fresh camera start. Stop with the next item.",
+            },
+            {
+                .name   = "Canon errors: stop and save",
+                .select = run_in_separate_task,
+                .priv   = canon_log_long_stop_task,
+                .help   = "Stop the error log and save it (EOSM3Dnn.BIN and Canon's log file).",
             },
             {
                 .name   = "Canon log: current state",
