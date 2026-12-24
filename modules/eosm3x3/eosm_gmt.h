@@ -21,6 +21,10 @@
  *    That is the only path seen to complete frames with the 1/3 sensor readout;
  *    the standby path (RecStandby_x1) fails every frame with a sensor FIFO error.
  *    Frames reach the H.264 encoder only after a real record start has armed it.
+ *  - Half-shutter AF (PROP_LV_TVAF_MODE = 0xE8) sets Frame = 0 (60 fps) and leaves S alone
+ *    (gmtAfCrop_StartModeChange, FF179F00). There is no 1/3 sensor set for 60 fps, so with
+ *    S = 0 Canon asserts at SDrvControl.c:117. Canon skips this switch while recording.
+ *    eosm_gmt_af_hook adds 1/3 -> 1/5 to the switch at AF start and 1/5 -> 1/3 at AF stop.
  */
 
 #ifndef _eosm_gmt_h_
@@ -29,6 +33,7 @@
 #include <dryos.h>
 #include <property.h>
 #include <state-object.h>
+#include <patch.h>
 
 #define GMT_PTR_A           0x3E14C     /* Gmt object pointer */
 #define GMT_PTR_B           0x406A8     /* second copy of the same pointer */
@@ -47,6 +52,17 @@
 #define GMT_READY_57C       0x57C       /* must be 0x11, else Canon defers the mode change */
 #define GMT_DEFERRED_BITS   0xBE0
 #define GMT_BUSY_BE4        0xBE4       /* signed; > 0 makes Canon defer the mode change */
+
+#define GMT_AFCROP_FRAME    0xD20       /* Frame index saved during 60 fps AF, otherwise 9 */
+#define GMT_AFCROP_NONE     9
+
+/* PROP_LV_TVAF_MODE handler, in the Gmt task: R0 = state of GMT_STATEOBJ_2, R4 = Gmt.
+ * R0 != 0 (recording) skips the AF mode change. */
+#define AF_HOOK_ADDR        0xFF17DE58
+#define AF_HOOK_ORIG        0xE3500000  /* CMP R0, #0 */
+#define AF_HOOK_STACK_MODE  (0x94 / 4)  /* low byte: the property value */
+#define AF_MODE_START       0xE8
+#define AF_MODE_STOP        0xE9
 
 #define FRD_NORMAL_S        0x40658
 #define FRD_NORMAL_FRAME    0x40660
@@ -100,7 +116,61 @@ static const char * eosm_gmt_busy_reason(uint32_t g)
     /* Canon defers only when this is > 0 (signed); it reads -1 when idle on a real camera */
     if ((int32_t) MEM(g + GMT_BUSY_BE4) > 0)    return "Gmt+0xBE4 is > 0 (mode change would be deferred)";
     if (MEM(g + GMT_DEFERRED_BITS) != 0)        return "Gmt has deferred events pending";
+    /* AF owns the mode until it stops */
+    if (MEM(g + GMT_AFCROP_FRAME) != GMT_AFCROP_NONE)
+                                                return "autofocus is running";
     return 0;
+}
+
+static int af_left_1_3 = 0;          /* AF is using 1/5, go back to 1/3 when it stops */
+static uint32_t af_saved_r = 0;
+static uint32_t af_saved_rec_movie = 0;
+
+/* Runs right before Canon changes Frame and posts one ModeChange, so our changes share it. */
+static void eosm_gmt_af_hook(uint32_t * regs, uint32_t * stack, uint32_t pc)
+{
+    uint32_t g = regs[4];
+    uint32_t mode = stack[AF_HOOK_STACK_MODE] & 0xFF;
+
+    if (regs[0] != 0 || MEM(g + GMT_ACTIVE_SLOT) != 2) return;
+
+    if (mode == AF_MODE_STOP && af_left_1_3)
+    {
+        af_left_1_3 = 0;
+
+        /* if Canon already ended the AF mode by itself, it will not post a ModeChange now */
+        if (MEM(g + GMT_AFCROP_FRAME) == GMT_AFCROP_NONE) return;
+
+        MEM(g + GMT_SLOT2_S)        = 0;
+        MEM(g + GMT_SLOT2_R)        = af_saved_r;
+        MEM(g + GMT_SLOT2_RECMOVIE) = af_saved_rec_movie;
+        return;
+    }
+
+    if (MEM(g + GMT_SLOT2_S) != 0) return;
+
+    if (mode != AF_MODE_START || !NOT_RECORDING || MEM(FRD_DOWN_S) != 1)
+    {
+        /* keep 1/3 (raw recording must not change mode): same path as during H.264 */
+        regs[0] = 1;
+        return;
+    }
+
+    af_left_1_3 = 1;
+    af_saved_r         = MEM(g + GMT_SLOT2_R);
+    af_saved_rec_movie = MEM(g + GMT_SLOT2_RECMOVIE);
+    MEM(g + GMT_SLOT2_S)        = 1;
+    MEM(g + GMT_SLOT2_R)        = MEM(FRD_DOWN_R);
+    MEM(g + GMT_SLOT2_RECMOVIE) = 0;
+}
+
+/* Must be installed before S becomes 0 in standby. It does nothing in Canon's own modes, so it
+ * stays until restart. Returns 1 on success, also if the other eosm module installed it. */
+static int eosm_gmt_install_af_hook()
+{
+    if (read_value((uint8_t *) AF_HOOK_ADDR, 1) != AF_HOOK_ORIG) return 1;
+    return patch_hook_function(AF_HOOK_ADDR, AF_HOOK_ORIG, eosm_gmt_af_hook,
+                               "eosm3x3: AF in 1/5, then back to 1/3") == E_PATCH_OK;
 }
 
 /* Copy one of Canon's two sets into the movie block, set RecMovie, and ask Gmt
@@ -151,6 +221,12 @@ static int eosm_gmt_apply(int use_normal, int rec_movie, const char ** why)
         && MEM(g + GMT_SLOT2_RECMOVIE) == (uint32_t) rec_movie)
     {
         *why = "movie block already holds these values";
+        return 0;
+    }
+
+    if (s == 0 && !eosm_gmt_install_af_hook())
+    {
+        *why = "AF hook failed";
         return 0;
     }
 

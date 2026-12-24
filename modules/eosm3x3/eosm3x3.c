@@ -92,7 +92,7 @@ static unsigned int eosm3x3_keeper_cbr(unsigned int unused)
         /* setting turned off, or the menu no longer asks for 1080p 30/25/24 */
         action = 2;
     }
-    else if (keeper_we_forced && rec_movie == 0)
+    else if (keeper_we_forced && rec_movie == 0 && !af_left_1_3)
     {
         /* Canon already left the state by itself (e.g. after a recording) */
         keeper_we_forced = 0;
@@ -114,9 +114,11 @@ static unsigned int eosm3x3_keeper_cbr(unsigned int unused)
     if (keeper_stable < 4) return 0;
     if (get_ms_clock() - keeper_last_ms < 1000) return 0;
 
-    int ok = eosm_gmt_apply(action == 1, action == 1, 0);
+    const char * why = 0;
+    int ok = eosm_gmt_apply(action == 1, action == 1, &why);
 
-    if (!ok) return 0;      /* Canon is busy; try again on a later poll */
+    /* Canon is busy; try again on a later poll. Other refusals count as failures below. */
+    if (!ok && (action == 2 || eosm_gmt_busy_reason(g))) return 0;
 
     keeper_last_ms = get_ms_clock();
     keeper_stable = 0;
@@ -130,7 +132,7 @@ static unsigned int eosm3x3_keeper_cbr(unsigned int unused)
         /* we keep asking and the state never sticks: stop instead of looping forever */
         native_3x3_enabled = 0;
         keeper_fails = 0;
-        NotifyBox(5000, "EOSM 3x3 standby: gave up, turned OFF");
+        NotifyBox(5000, "EOSM 3x3 standby: gave up, turned OFF\n%s", why ? why : "");
     }
     return 0;
 }

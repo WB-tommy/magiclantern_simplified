@@ -10,6 +10,9 @@ Stock firmware uses 1/5 (3x5) in standby. The H.264 encoder is not started.
 Menu: Movie -> EOSM native 3x3 standby. For 1080p at 30, 25 or 24 fps.
 Needs the matching EOS M change in src/raw.c.
 
+AF switches to Canon's 3x5 AF mode and back. While recording raw it stays
+in 3x3 and is less accurate: focus before recording.
+
 Limits: no x5 zoom while ON; H.264 recording while ON is untested.
 Over HDMI, full-size 3:2 raw showed about 1% broken frames.
 
