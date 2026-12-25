@@ -1931,6 +1931,10 @@ static void set_zoom(int zoom)
 }
 
 
+/* from powersave.c, only on cameras with CONFIG_KILL_FLICKER */
+static int no_kill_canon_gui = 0;
+extern int WEAK_FUNC(no_kill_canon_gui) kill_canon_gui_forced;
+
 /* when closing ML menu, check whether we need to refresh the LiveView */
 static unsigned int crop_rec_polling_cbr(unsigned int unused)
 {
@@ -1946,6 +1950,18 @@ static unsigned int crop_rec_polling_cbr(unsigned int unused)
         lv_dirty = 1;
     }
     
+    if (!menu_shown && !RECORDING_RAW)
+    {
+        /* hide Canon overlays, but only in our x5 mode (not in PLAY mode, for example) */
+        /* ML menu and raw recording do their own changes to Canon's front buffer */
+        int hide_canon_gui = lv && lv_dispsize == 5 && patch_active && crop_preset == CROP_PRESET_1X1_1280P;
+        if (kill_canon_gui_forced && !hide_canon_gui && canon_gui_front_buffer_disabled())
+        {
+            canon_gui_enable_front_buffer(lv);
+        }
+        kill_canon_gui_forced = hide_canon_gui;
+    }
+
     if (!lv || menu_shown || RECORDING_RAW)
     {
         /* outside LV: no need to do anything */

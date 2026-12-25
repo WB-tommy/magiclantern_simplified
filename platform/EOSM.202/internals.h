@@ -137,6 +137,9 @@
 #define CONFIG_RAW_LIVEVIEW
 #define CONFIG_RAW_PHOTO
 
+/** Disable Canon drawing in LiveView, for a clean preview in crop_rec's x5 preset **/
+#define CONFIG_KILL_FLICKER
+
 /** We can control audio settings from ML **/
 //~ #define CONFIG_AUDIO_CONTROLS
 

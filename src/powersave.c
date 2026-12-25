@@ -386,6 +386,9 @@ void idle_globaldraw_en()
 
 #ifdef CONFIG_KILL_FLICKER
 
+/* set by crop_rec while its x5 preset is active; not saved, unlike the menu setting */
+int kill_canon_gui_forced = 0;
+
 static void black_bars_50D()
 {
     if (!get_global_draw()) return;
@@ -412,7 +415,8 @@ void idle_kill_flicker()
         get_yuv422_vram();
         canon_gui_disable_front_buffer();
         clrscr();
-        if (is_movie_mode())
+        /* only if selected from menu: the bars would hide a part of the crop_rec preview */
+        if (kill_canon_gui_mode && is_movie_mode())
         {
             black_bars_50D();
             if (RECORDING) {
@@ -474,7 +478,7 @@ void idle_powersave_step()
     /* see ZEBRAS_IN_LIVEVIEW in zebra.c */
     int zebras_in_liveview = get_global_draw_setting() & 1;
     
-    if (kill_canon_gui_mode == 1)
+    if (kill_canon_gui_mode == 1 || kill_canon_gui_forced)
     {
         if (zebras_in_liveview && !gui_menu_shown())
         {
